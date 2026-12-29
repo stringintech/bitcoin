@@ -41,8 +41,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -289,10 +291,11 @@ void CheckBytes(const Bytes& got, const Bytes& expected, uint64_t offset, const 
 
 // ---- The other processes ----
 
-enum class Op : uint32_t { OPEN, SIZE, READ, MAP, READ_MAPPED, UNMAP, CLOSE, LIST, LOCK };
-constexpr const char* OP_NAMES[]{"open", "size", "read", "map", "read mapped", "unmap", "close", "list directory", "lock"};
+enum class Op : uint32_t { OPEN, SIZE, READ, MAP, READ_MAPPED, UNMAP, CLOSE, LIST, LOCK, OPEN_UNTIL };
+constexpr const char* OP_NAMES[]{"open", "size", "read", "map", "read mapped", "unmap", "close", "list directory", "lock", "open again and again"};
 
-//! For an open, `offset` is whether the reader shares writes, which only Windows asks.
+//! For an open, `offset` is whether the reader shares writes, which only Windows asks. For opening
+//! again and again, it is whether to stop once the file is there, or else once it is not.
 struct Request {
     Op op;
     uint32_t length;
@@ -379,6 +382,39 @@ Error ReadAt(Handle file, uint64_t offset, Bytes& into, ReplyHeader& reply)
     return 0;
 }
 
+//! What came of opening a file again and again.
+struct Openings {
+    //! How often each error came. 0 is a file that was opened.
+    std::map<Error, uint64_t> results;
+    //! The longest time in which every try gave an error other than that there is no file.
+    uint64_t longest_refusal_us{0};
+};
+
+//! Open the file at `path` and close it, until it is there or until it is not. Returns false if that
+//! takes too long.
+bool OpenUntil(const fs::path& path, bool there, Openings& openings)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto start{Clock::now()};
+    auto last_answer{start};
+    for (;;) {
+        const auto before{Clock::now()};
+        const Handle file{OpenToRead(path, /*share_writes=*/true)};
+        const Error result{file == NO_HANDLE ? LastError() : 0};
+        if (file != NO_HANDLE) CloseHandleOf(file);
+        ++openings.results[result];
+        const auto now{Clock::now()};
+        if (result == 0 || result == NOT_FOUND) {
+            last_answer = now;
+        } else {
+            const auto refused{std::chrono::duration_cast<std::chrono::microseconds>(now - std::max(last_answer, start)).count()};
+            openings.longest_refusal_us = std::max(openings.longest_refusal_us, uint64_t(refused));
+        }
+        if (result == (there ? 0 : NOT_FOUND)) return true;
+        if (before - start > std::chrono::seconds{10}) return false;
+    }
+}
+
 //! What another process runs: one step for each request, until the pipe is closed.
 int RunOther(Handle pipe, const fs::path& path)
 {
@@ -430,6 +466,17 @@ int RunOther(Handle pipe, const fs::path& path)
             if (lock == NO_HANDLE) lock = OpenToLock(path);
             error = lock == NO_HANDLE ? LastError() : TryLock(lock);
             break;
+        case Op::OPEN_UNTIL: {
+            Openings openings;
+            if (!OpenUntil(path, request.offset != 0, openings)) return 7;
+            reply.size = openings.longest_refusal_us;
+            for (const auto& [result, count] : openings.results) {
+                const uint64_t pair[]{result, count};
+                const auto* const from{reinterpret_cast<const unsigned char*>(pair)};
+                bytes.insert(bytes.end(), from, from + sizeof(pair));
+            }
+            break;
+        }
         }
         reply.error = uint32_t(error);
         reply.length = uint32_t(bytes.size());
@@ -473,6 +520,20 @@ public:
     {
         const Bytes names{Must(Op::LIST).bytes};
         return {names.begin(), names.end()};
+    }
+    //! Have it open the file again and again, until it is there or until it is not. This returns at
+    //! once; FinishOpening() waits for the end, and adds what came of it to `openings`.
+    void StartOpening(bool until_there) { Send(Op::OPEN_UNTIL, until_there, 0, Name() + ": open again and again"); }
+    void FinishOpening(Openings& openings)
+    {
+        ReplyHeader header;
+        const Reply reply{Receive(header, Name() + ": open again and again")};
+        for (size_t at{0}; at < reply.bytes.size(); at += 2 * sizeof(uint64_t)) {
+            uint64_t pair[2];
+            std::memcpy(pair, reply.bytes.data() + at, sizeof(pair));
+            openings.results[Error(pair[0])] += pair[1];
+        }
+        openings.longest_refusal_us = std::max(openings.longest_refusal_us, reply.size);
     }
 
 #ifdef _WIN32
@@ -578,6 +639,20 @@ private:
         Bytes bytes;
     };
 
+    void Send(Op op, uint64_t offset, size_t length, const std::string& step)
+    {
+        const Request request{op, uint32_t(length), offset};
+        if (!PipeWrite(m_pipe, &request, sizeof(request))) Die(step + ": no request", LastError());
+    }
+
+    Reply Receive(ReplyHeader& header, const std::string& step)
+    {
+        if (!PipeRead(m_pipe, &header, sizeof(header))) Die(step + ": no reply", LastError());
+        Reply reply{header.error, header.size, Bytes(header.length)};
+        if (!PipeRead(m_pipe, reply.bytes.data(), header.length)) Die(step + ": reply cut short", LastError());
+        return reply;
+    }
+
     Reply Ask(Op op, uint64_t offset = 0, size_t length = 0)
     {
         std::string step{Name() + ": " + OP_NAMES[uint32_t(op)]};
@@ -585,11 +660,9 @@ private:
         if (reads) step += " " + std::to_string(length) + " bytes at " + std::to_string(offset);
         if (op == Op::MAP) step += (offset || length) ? " (section " + std::to_string(offset) + ", view " + std::to_string(length) + ")" : " (all of it)";
         if (op == Op::OPEN && !offset) step += " (without FILE_SHARE_WRITE)";
-        const Request request{op, uint32_t(length), offset};
+        Send(op, offset, length, step);
         ReplyHeader header;
-        if (!PipeWrite(m_pipe, &request, sizeof(request)) || !PipeRead(m_pipe, &header, sizeof(header))) Die(step + ": no reply", LastError());
-        Reply reply{header.error, header.size, Bytes(header.length)};
-        if (!PipeRead(m_pipe, reply.bytes.data(), header.length)) Die(step + ": reply cut short", LastError());
+        const Reply reply{Receive(header, step)};
 
         std::string result{header.error ? ErrorString(header.error) : "done"};
         if (!header.error && op == Op::SIZE) result = std::to_string(header.size);
@@ -925,6 +998,157 @@ void RenameIntoPlace(const fs::path& dir)
     CheckBytes(reader.Read(0, 101), Old(0, 100), 0, "and reads all of it");
 }
 
+//! How often a race is run. Its moment is short, so most rounds miss it.
+constexpr int ROUNDS{3000};
+
+//! Give the other process time to be in the middle of its tries, not always the same.
+void WaitForTries(int round)
+{
+    const auto until{std::chrono::steady_clock::now() + std::chrono::microseconds{200 + round % 100}};
+    while (std::chrono::steady_clock::now() < until) {}
+}
+
+//! Make a small file, without a line in the log.
+void MakeQuietly(const fs::path& path)
+{
+    std::FILE* const file{Open(path, "wb")};
+    if (std::fputc('x', file) == EOF || std::fclose(file) != 0) Die("write " + path.string(), LastError());
+}
+
+//! Remove a file, again and again while that is refused. Returns how often it was.
+uint64_t RemoveQuietly(const fs::path& path)
+{
+    const auto start{std::chrono::steady_clock::now()};
+    for (uint64_t refused{0};; ++refused) {
+        std::error_code error;
+        if (fs::remove(path, error)) return refused;
+        if (!error) Die("remove: there is no file", NOT_FOUND);
+        if (std::chrono::steady_clock::now() - start > std::chrono::seconds{5}) Die("remove", Error(error.value()));
+    }
+}
+
+void ReportOpenings(const Openings& openings)
+{
+    uint64_t others{0};
+    for (const auto& [result, count] : openings.results) {
+        if (result == 0) {
+            Log("opened: " + std::to_string(count) + " times");
+        } else if (result == NOT_FOUND) {
+            Log("not found: " + std::to_string(count) + " times");
+        } else {
+            others += count;
+            Seen(ErrorString(result) + ": " + std::to_string(count) + " times");
+        }
+    }
+#ifdef _WIN32
+    if (others == 0) {
+        Seen("no other error");
+    } else {
+        Seen("such errors lasted " + std::to_string(openings.longest_refusal_us) + " us at most, and then the file was there or not");
+    }
+#else
+    Check(others == 0, "the file is opened or not found, and there is no other error");
+#endif
+}
+
+// Why: a reader may open a file at the very moment it gets its name. It should know which errors
+// mean that it has to try again.
+// Assumed on Windows: nothing but that it can open the file soon after. The errors are only shown;
+// a run without any does not mean that there are none.
+// Assumed elsewhere: the file is either not found or opened.
+void OpenDuringRename(const fs::path& path)
+{
+    Title("open a file while it is renamed into place, " + std::to_string(ROUNDS) + " times");
+    const fs::path temporary{path.string() + ".tmp"};
+    Other reader{path};
+    Openings openings;
+    for (int round{0}; round < ROUNDS; ++round) {
+        MakeQuietly(temporary);
+        reader.StartOpening(/*until_there=*/true);
+        WaitForTries(round);
+        std::error_code error;
+        fs::rename(temporary, path, error);
+        if (error) Die("rename: " + error.message(), Error(error.value()));
+        reader.FinishOpening(openings);
+        RemoveQuietly(path);
+    }
+    ReportOpenings(openings);
+    Check(openings.results[0] == uint64_t(ROUNDS), "the reader opened the file in every round");
+}
+
+// Why: a reader may open a file at the very moment it is removed, which must not look like a fault
+// of the file.
+// Assumed on Windows: nothing but that the file is not found soon after. The errors are only shown;
+// a run without any does not mean that there are none.
+// Assumed elsewhere: the file is either opened or not found.
+void OpenDuringRemove(const fs::path& path)
+{
+    Title("open a file while it is removed, " + std::to_string(ROUNDS) + " times");
+    Other reader{path};
+    Openings openings;
+    uint64_t refused{0};
+    for (int round{0}; round < ROUNDS; ++round) {
+        MakeQuietly(path);
+        reader.StartOpening(/*until_there=*/false);
+        WaitForTries(round);
+        refused += RemoveQuietly(path);
+        reader.FinishOpening(openings);
+    }
+    Log("the remove was refused " + std::to_string(refused) + " times, and tried again");
+    ReportOpenings(openings);
+    Check(openings.results[NOT_FOUND] == uint64_t(ROUNDS), "the reader found the file gone in every round");
+}
+
+#ifdef _WIN32
+//! Open a file the way a rename or a remove does: to delete it, sharing everything.
+Handle OpenToDelete(const fs::path& path)
+{
+    const Handle file{::CreateFileW(path.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    if (file == NO_HANDLE) Die("open to delete", LastError());
+    return file;
+}
+
+// Why: the races above hit the moment only by luck. Here a rename and a remove are stopped halfway,
+// after the change is made and before their handle is closed.
+// Assumed for a rename: the new name is there already, but a reader that does not share deletes is
+// refused until the handle is closed.
+// Assumed for a remove: the file is not found once the handle is closed. The error before that is
+// only shown.
+void OpenHalfwayThroughRenameAndRemove(const fs::path& dir)
+{
+    Title("open a file halfway through its rename, and halfway through its remove");
+    fs::create_directory(dir);
+    const fs::path temporary{dir / "data.tmp"};
+    const fs::path name{dir / "data"};
+    Make(temporary, 100);
+    Other reader{name};
+
+    Handle file{OpenToDelete(temporary)};
+    const std::wstring target{name.wstring()};
+    Bytes buffer(sizeof(FILE_RENAME_INFO) + target.size() * sizeof(wchar_t));
+    auto* const rename{reinterpret_cast<FILE_RENAME_INFO*>(buffer.data())};
+    rename->FileNameLength = static_cast<DWORD>(target.size() * sizeof(wchar_t));
+    std::memcpy(rename->FileName, target.c_str(), target.size() * sizeof(wchar_t));
+    if (!::SetFileInformationByHandle(file, FileRenameInfo, rename, static_cast<DWORD>(buffer.size()))) Die("rename by handle", LastError());
+    Log("writer: rename, handle still open -> done");
+    const std::string names{reader.List()};
+    Check(names == "data ", "the reader finds the new name in the directory [" + names + "]");
+    CheckError(reader.TryOpen(), ERROR_SHARING_VIOLATION, "it cannot open the file yet");
+    CloseHandleOf(file);
+    CheckError(reader.TryOpen(), 0, "once the handle is closed, the same call works");
+    reader.Close();
+
+    file = OpenToDelete(name);
+    FILE_DISPOSITION_INFO disposition{};
+    disposition.DeleteFile = TRUE;
+    if (!::SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof(disposition))) Die("remove by handle", LastError());
+    Log("writer: remove, handle still open -> done");
+    Seen("halfway through the remove, the open gives " + ErrorString(reader.TryOpen()));
+    CloseHandleOf(file);
+    CheckError(reader.TryOpen(), NOT_FOUND, "once the handle is closed, the file is not found");
+}
+#endif
+
 // Why: only one process may write at a time, and a lock on a file keeps others out. After a crash,
 // the next start must get the lock without anyone cleaning up.
 // Assumed: a held lock is refused to other processes at once, with no wait. When its holder is
@@ -1036,6 +1260,11 @@ int main(int argc, char** argv)
 #endif
     RemoveWhileOpen(dir / "removed");
     RenameIntoPlace(dir / "renamed");
+    OpenDuringRename(dir / "race_rename");
+    OpenDuringRemove(dir / "race_remove");
+#ifdef _WIN32
+    OpenHalfwayThroughRenameAndRemove(dir / "halfway");
+#endif
     LockOfAKilledProcess(dir / "lock");
 
     std::error_code error;
