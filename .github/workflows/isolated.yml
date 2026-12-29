@@ -1,0 +1,62 @@
+# Copyright (c) 2026-present The Bitcoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or https://opensource.org/license/mit.
+
+name: File assumptions
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: 'Windows'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Import Visual Studio env vars
+        run: py -3 .github/ci-windows.py "standard" github_import_vs_env
+
+      - name: Build and run with MSVC
+        shell: cmd
+        run: |
+          ver
+          cl /std:c++20 /EHsc /W4 /WX /D_CRT_SECURE_NO_WARNINGS /Fe:file_assumptions_msvc.exe isolated\file_assumptions.cpp || exit /b 1
+          file_assumptions_msvc.exe "%TEMP%" NTFS
+
+      # Release binaries are built with MinGW, whose standard library removes and renames files its
+      # own way.
+      - name: Build and run with MinGW
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          set "PATH=C:\mingw64\bin;%PATH%"
+          g++ --version
+          g++ -std=c++20 -Wall -Wextra -Werror -static -o file_assumptions_mingw.exe isolated/file_assumptions.cpp || exit /b 1
+          file_assumptions_mingw.exe "%TEMP%" NTFS
+
+  posix:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 'Linux'
+            runner: ubuntu-26.04
+            file-system: ext
+          - name: 'macOS'
+            runner: macos-26
+            file-system: apfs
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build and run
+        run: |
+          uname -a
+          c++ --version
+          c++ -std=c++20 -Wall -Wextra -Werror -o file_assumptions isolated/file_assumptions.cpp
+          ./file_assumptions . ${{ matrix.file-system }}
