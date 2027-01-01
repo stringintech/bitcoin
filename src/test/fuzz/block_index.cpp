@@ -23,17 +23,6 @@ const BasicTestingSetup* g_setup;
 // Hardcoded block hash and nBits to make sure the blocks we store pass the pow check.
 uint256 g_block_hash;
 
-bool operator==(const CBlockFileInfo& a, const CBlockFileInfo& b)
-{
-    return a.nBlocks == b.nBlocks &&
-        a.nSize == b.nSize &&
-        a.nUndoSize == b.nUndoSize &&
-        a.nHeightFirst == b.nHeightFirst &&
-        a.nHeightLast == b.nHeightLast &&
-        a.nTimeFirst == b.nTimeFirst &&
-        a.nTimeLast == b.nTimeLast;
-}
-
 CBlockHeader ConsumeBlockHeader(FuzzedDataProvider& provider)
 {
     CBlockHeader header;
@@ -93,7 +82,7 @@ FUZZ_TARGET(block_index, .init = init_block_index)
     }
 
     // Store these files and blocks in the block index. It should not fail.
-    block_index.WriteBatchSync(files_info, files_count - 1, blocks_info);
+    WITH_LOCK(::cs_main, block_index.WriteBatchSync(files_info, files_count - 1, blocks_info));
 
     // We should be able to read every block file info we stored. Its value should correspond to
     // what we stored above.

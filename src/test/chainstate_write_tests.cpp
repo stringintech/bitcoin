@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <kernel/blocktreereader.h>
 #include <node/blockstorage.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
@@ -14,6 +15,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cstdlib>
+#include <optional>
 
 using kernel::ChainstateRole;
 
@@ -131,9 +133,14 @@ BOOST_FIXTURE_TEST_CASE(chainstate_flush_failure_boundary, TestChain100Setup)
     BOOST_CHECK(!flushed && state.IsError());
     BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return chainstate.GetLastFlushedBlock()), old_flushed);
     BOOST_CHECK(WITH_LOCK(::cs_main, return chainstate.CoinsDB().GetBestBlock()) == old_flushed->GetBlockHash());
-    node::CBlockFileInfo file_info;
-    BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainstate.m_blockman.m_block_tree_db->ReadBlockFileInfo(new_tip->nFile, file_info)));
-    BOOST_CHECK_EQUAL(file_info.nHeightLast, old_flushed->nHeight);
+    // What the store holds, as a reader of it sees.
+    std::optional<node::CBlockFileInfo> file_info;
+    const int tip_file{WITH_LOCK(::cs_main, return new_tip->nFile)};
+    const kernel::BlockTreeReader reader{m_args.GetDataDirNet() / "blocks" / "index", {}, [&](const kernel::DiskBlockFileInfo& file) {
+        if (file.block_file_number == tip_file) file_info = file.info;
+    }};
+    BOOST_REQUIRE(file_info);
+    BOOST_CHECK_EQUAL(file_info->nHeightLast, old_flushed->nHeight);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

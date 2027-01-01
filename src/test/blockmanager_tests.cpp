@@ -5,6 +5,7 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <clientversion.h>
+#include <kernel/blocktreestore.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
 #include <node/kernel_notifications.h>
@@ -35,9 +36,8 @@ BOOST_AUTO_TEST_CASE(blockmanager_find_block_pos)
         .chainparams = *params,
         .blocks_dir = m_args.GetBlocksDirPath(),
         .notifications = notifications,
-        .block_tree_db_params = DBParams{
+        .block_tree_db_params = kernel::BlockTreeStoreParams{
             .path = m_args.GetDataDirNet() / "blocks" / "index",
-            .cache_bytes = 0,
         },
     };
     BlockManager blockman{*Assert(m_node.shutdown_signal), blockman_opts};
@@ -239,9 +239,8 @@ BOOST_AUTO_TEST_CASE(blockmanager_flush_block_file)
         .chainparams = Params(),
         .blocks_dir = m_args.GetBlocksDirPath(),
         .notifications = notifications,
-        .block_tree_db_params = DBParams{
+        .block_tree_db_params = kernel::BlockTreeStoreParams{
             .path = m_args.GetDataDirNet() / "blocks" / "index",
-            .cache_bytes = 0,
         },
     };
     BlockManager blockman{*Assert(m_node.shutdown_signal), blockman_opts};
@@ -346,6 +345,70 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_add_to_block_index_best_header, TestingSetu
     BOOST_CHECK(second != first);
     BOOST_CHECK(second->nChainWork == first->nChainWork);
     BOOST_CHECK_EQUAL(best_header, first);
+}
+
+BOOST_AUTO_TEST_CASE(blockmanager_load_checks_proof_of_work)
+{
+    KernelNotifications notifications{Assert(m_node.shutdown_request), m_node.exit_status, *Assert(m_node.warnings)};
+    // A store holding the genesis block, with its nonce as given.
+    const auto load{[&](const fs::path& index_dir, uint32_t nonce) {
+        CBlockHeader header{Params().GenesisBlock()};
+        header.nNonce = nonce;
+        const CBlockIndex entry{header};
+        const CDiskBlockIndex record{WITH_LOCK(::cs_main, return CDiskBlockIndex{&entry})};
+        {
+            kernel::BlockTreeStore store{index_dir, {}};
+            auto batch{store.Begin()};
+            batch.Add(record);
+            store.Write(std::move(batch));
+        }
+        const BlockManager::Options blockman_opts{
+            .chainparams = Params(),
+            .blocks_dir = m_args.GetBlocksDirPath(),
+            .notifications = notifications,
+            .block_tree_db_params = kernel::BlockTreeStoreParams{.path = index_dir},
+        };
+        BlockManager blockman{*Assert(m_node.shutdown_signal), blockman_opts};
+        LOCK(::cs_main);
+        return blockman.LoadBlockIndexDB(std::nullopt);
+    }};
+    BOOST_CHECK(load(m_args.GetDataDirNet() / "good", Params().GenesisBlock().nNonce));
+    {
+        // Another nonce fails at mainnet's difficulty; on regtest it could pass.
+        ASSERT_DEBUG_LOG("CheckProofOfWork failed");
+        BOOST_CHECK(!load(m_args.GetDataDirNet() / "bad", Params().GenesisBlock().nNonce + 1));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(blockmanager_load_again_keeps_block_file_info)
+{
+    // The node loads the block index again after it cleaned up a snapshot chainstate.
+    KernelNotifications notifications{Assert(m_node.shutdown_request), m_node.exit_status, *Assert(m_node.warnings)};
+    const fs::path index_dir{m_args.GetDataDirNet() / "two_files"};
+    {
+        kernel::BlockTreeStore store{index_dir, {}};
+        auto batch{store.Begin()};
+        for (const int file : {0, 1}) {
+            CBlockFileInfo info;
+            info.nBlocks = file + 1;
+            batch.Add(kernel::DiskBlockFileInfo{.block_file_number = file, .info = info});
+        }
+        store.Write(std::move(batch));
+    }
+    const BlockManager::Options blockman_opts{
+        .chainparams = Params(),
+        .blocks_dir = m_args.GetBlocksDirPath(),
+        .notifications = notifications,
+        .block_tree_db_params = kernel::BlockTreeStoreParams{.path = index_dir},
+    };
+    BlockManager blockman{*Assert(m_node.shutdown_signal), blockman_opts};
+    LOCK(::cs_main);
+    // The store hands its records over only once, so the second load must keep them.
+    for (int load{0}; load < 2; ++load) {
+        BOOST_REQUIRE(blockman.LoadBlockIndexDB(std::nullopt));
+        BOOST_CHECK_EQUAL(blockman.GetBlockFileInfo(0)->nBlocks, 1U);
+        BOOST_CHECK_EQUAL(blockman.GetBlockFileInfo(1)->nBlocks, 2U);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

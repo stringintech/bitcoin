@@ -208,6 +208,10 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   index/txindex.cpp
   index/txospenderindex.cpp
   init.cpp
+  kernel/blocktreefiles.cpp
+  kernel/blocktreeformat.cpp
+  kernel/blocktreereader.cpp
+  kernel/blocktreestore.cpp
   kernel/chain.cpp
   kernel/checks.cpp
   kernel/coinstats.cpp
@@ -297,6 +301,7 @@ target_link_libraries(bitcoin_node
     bitcoin_util
     $<TARGET_NAME_IF_EXISTS:bitcoin_zmq>
     leveldb
+    crc32c
     minisketch
     univalue
     $<TARGET_NAME_IF_EXISTS:Boost::headers>

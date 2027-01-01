@@ -19,8 +19,9 @@ class ReindexInitTest(BitcoinTestFramework):
 
         self.log.info("Removing the block index leads to init error")
         self.cleanup_folder(node.blocks_path / "index")
+        # With block files there and no block tree store, the open of the store fails.
         node.assert_start_raises_init_error(
-            expected_msg=f"Error initializing block database.{os.linesep}"
+            expected_msg=f"Error opening block database.{os.linesep}"
             "Please restart with -reindex or -reindex-chainstate to recover.",
         )
 

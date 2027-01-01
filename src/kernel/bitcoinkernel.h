@@ -1296,9 +1296,9 @@ BITCOINKERNEL_API void btck_chainstate_manager_options_set_worker_threads_num(
 /**
  * @brief Set the total database cache used by the chainstate manager.
  *
- * The total cache is split internally between the block tree database,
- * chainstate database, and in-memory coins cache. If this function is not
- * called, the total cache defaults to 450 MiB.
+ * The total cache is split internally between the chainstate database and
+ * in-memory coins cache. If this function is not called, the total cache
+ * defaults to 450 MiB.
  *
  * @param[in] chainstate_manager_options Non-null, options to be set.
  * @param[in] database_cache_bytes       The total database cache size in bytes. Values below 4 MiB are rejected.
@@ -1325,16 +1325,6 @@ BITCOINKERNEL_API int BITCOINKERNEL_WARN_UNUSED_RESULT btck_chainstate_manager_o
     btck_ChainstateManagerOptions* chainstate_manager_options,
     int wipe_block_tree_db,
     int wipe_chainstate_db) BITCOINKERNEL_ARG_NONNULL(1);
-
-/**
- * @brief Sets block tree db in memory in the options.
- *
- * @param[in] chainstate_manager_options   Non-null, created by @ref btck_chainstate_manager_options_create.
- * @param[in] block_tree_db_in_memory      Set block tree db in memory.
- */
-BITCOINKERNEL_API void btck_chainstate_manager_options_update_block_tree_db_in_memory(
-    btck_ChainstateManagerOptions* chainstate_manager_options,
-    int block_tree_db_in_memory) BITCOINKERNEL_ARG_NONNULL(1);
 
 /**
  * @brief Sets chainstate db in memory in the options.

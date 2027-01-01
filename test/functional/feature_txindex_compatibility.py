@@ -8,6 +8,7 @@
 
 import shutil
 
+from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -15,6 +16,8 @@ from test_framework.wallet import MiniWallet
 class TxIndexTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
+        # The cached chain is written by this version, which a v28.2 node does not read.
+        self.setup_clean_chain = True
         self.extra_args = [["-txindex"],["-txindex"]]
 
     def skip_test_if_missing_module(self):
@@ -38,6 +41,7 @@ class TxIndexTest(BitcoinTestFramework):
         node = self.nodes[0]
         legacy_node = self.nodes[1]
         self.wallet = MiniWallet(self.nodes[0])
+        self.generate(self.wallet, COINBASE_MATURITY + 1)
         tx1 = self.wallet.send_self_transfer(from_node=self.nodes[0])
         self.generate(self.nodes[0], 1)
         txId1 = tx1['txid']
@@ -48,8 +52,9 @@ class TxIndexTest(BitcoinTestFramework):
 
         self.log.info("Exercise the new index running on a datadir with the old version")
         self.stop_nodes()
-        self.cleanup_folder(node.chain_path)
-        shutil.copytree(legacy_node.chain_path, node.chain_path)
+        # Only the txindex: this version does not open the block index of the old one.
+        self.cleanup_folder(node.chain_path / "indexes" / "txindex")
+        shutil.copytree(legacy_node.chain_path / "indexes" / "txindex", node.chain_path / "indexes" / "txindex")
         msg = "txindex contains entries in the legacy format"
         with node.assert_debug_log(expected_msgs=[msg]):
             self.start_node(0)

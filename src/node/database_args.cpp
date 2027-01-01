@@ -10,7 +10,7 @@
 namespace node {
 void ReadDatabaseArgs(const ArgsManager& args, DBOptions& options)
 {
-    // Settings here apply to all databases (chainstate, blocks, and index
+    // Settings here apply to all databases (chainstate and index
     // databases), but it'd be easy to parse database-specific options by adding
     // a database_type string or enum parameter to this function.
     if (auto value = args.GetBoolArg("-forcecompactdb")) options.force_compact = *value;

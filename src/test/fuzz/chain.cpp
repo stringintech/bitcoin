@@ -19,23 +19,36 @@ FUZZ_TARGET(chain)
         return;
     }
 
+    // The entry the stored value is loaded into, as the node loads it.
+    CBlockIndex index;
+    index.nVersion = disk_block_index->nVersion;
+    index.hashMerkleRoot = disk_block_index->hashMerkleRoot;
+    index.nTime = disk_block_index->nTime;
+    index.nBits = disk_block_index->nBits;
+    index.nNonce = disk_block_index->nNonce;
     const uint256 zero{};
-    disk_block_index->phashBlock = &zero;
+    index.phashBlock = &zero;
     {
         LOCK(::cs_main);
+        index.nHeight = disk_block_index->nHeight;
+        index.nStatus = disk_block_index->nStatus;
+        index.nTx = disk_block_index->nTx;
+        index.nFile = disk_block_index->nFile;
+        index.nDataPos = disk_block_index->nDataPos;
+        index.nUndoPos = disk_block_index->nUndoPos;
         (void)disk_block_index->ConstructBlockHash();
-        (void)disk_block_index->GetBlockPos();
-        (void)disk_block_index->GetBlockTime();
-        (void)disk_block_index->GetBlockTimeMax();
-        (void)disk_block_index->GetMedianTimePast();
-        (void)disk_block_index->GetUndoPos();
-        (void)disk_block_index->HaveNumChainTxs();
-        (void)disk_block_index->IsValid(BLOCK_VALID_TRANSACTIONS);
+        (void)index.GetBlockPos();
+        (void)index.GetBlockTime();
+        (void)index.GetBlockTimeMax();
+        (void)index.GetMedianTimePast();
+        (void)index.GetUndoPos();
+        (void)index.HaveNumChainTxs();
+        (void)index.IsValid(BLOCK_VALID_TRANSACTIONS);
+        (void)CDiskBlockIndex{&index};
     }
 
-    const CBlockHeader block_header = disk_block_index->GetBlockHeader();
-    (void)CDiskBlockIndex{*disk_block_index};
-    (void)disk_block_index->BuildSkip();
+    const CBlockHeader block_header = index.GetBlockHeader();
+    (void)index.BuildSkip();
 
     LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 10000) {
         const BlockStatus block_status = fuzzed_data_provider.PickValueInArray({
@@ -55,7 +68,7 @@ FUZZ_TARGET(chain)
         if (block_status & ~BLOCK_VALID_MASK) {
             continue;
         }
-        WITH_LOCK(::cs_main, (void)disk_block_index->RaiseValidity(block_status));
+        WITH_LOCK(::cs_main, (void)index.RaiseValidity(block_status));
     }
 
     CBlockIndex block_index{block_header};

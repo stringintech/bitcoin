@@ -428,6 +428,12 @@ public:
 
     bool feof() const { return std::feof(m_file); }
 
+    [[nodiscard]] int fflush()
+    {
+        if (m_file) return std::fflush(m_file);
+        return 0;
+    }
+
     [[nodiscard]] int fclose()
     {
         if (auto rel{release()}) return std::fclose(rel);

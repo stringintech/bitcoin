@@ -21,7 +21,6 @@
 #include <compat/compat.h>
 #include <consensus/params.h>
 #include <crypto/hex_base.h>
-#include <dbwrapper.h>
 #include <httprpc.h>
 #include <httpserver.h>
 #include <index/base.h>
@@ -37,6 +36,7 @@
 #include <ipc/exception.h>
 #include <ipc/types.h>
 #include <kernel/blockmanager_opts.h>
+#include <kernel/blocktreeformat.h>
 #include <kernel/caches.h>
 #include <kernel/chainstatemanager_opts.h>
 #include <kernel/checks.h>
@@ -1238,9 +1238,8 @@ bool AppInitParameterInteraction(const ArgsManager& args)
             .chainparams = chainman_opts_dummy.chainparams,
             .blocks_dir = args.GetBlocksDirPath(),
             .notifications = chainman_opts_dummy.notifications,
-            .block_tree_db_params = DBParams{
+            .block_tree_db_params = kernel::BlockTreeStoreParams{
                 .path = args.GetDataDirNet() / "blocks" / "index",
-                .cache_bytes = 0,
             },
         };
         auto blockman_result{ApplyArgsManOptions(args, blockman_opts_dummy)};
@@ -1438,9 +1437,8 @@ static ChainstateLoadResult InitAndLoadChainstate(
         .chainparams = chainman_opts.chainparams,
         .blocks_dir = args.GetBlocksDirPath(),
         .notifications = chainman_opts.notifications,
-        .block_tree_db_params = DBParams{
+        .block_tree_db_params = kernel::BlockTreeStoreParams{
             .path = args.GetDataDirNet() / "blocks" / "index",
-            .cache_bytes = cache_sizes.block_tree_db,
             .wipe_data = do_reindex,
         },
     };
@@ -1452,7 +1450,7 @@ static ChainstateLoadResult InitAndLoadChainstate(
     Assert(!node.chainman); // Was reset above
     try {
         node.chainman = std::make_unique<ChainstateManager>(*Assert(node.shutdown_signal), chainman_opts, blockman_opts);
-    } catch (dbwrapper_error& e) {
+    } catch (const kernel::BlockTreeStoreError& e) {
         LogError("%s", e.what());
         return {ChainstateLoadStatus::FAILURE, _("Error opening block database")};
     } catch (std::exception& e) {
@@ -1923,7 +1921,6 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     const auto [index_cache_sizes, kernel_cache_sizes] = CalculateCacheSizes(args, g_enabled_filter_types.size());
 
     LogInfo("Cache configuration:");
-    LogInfo("* Using %.1f MiB for block index database", kernel_cache_sizes.block_tree_db / double(1_MiB));
     if (args.GetBoolArg("-txindex", DEFAULT_TXINDEX)) {
         LogInfo("* Using %.1f MiB for transaction index database", index_cache_sizes.tx_index / double(1_MiB));
     }

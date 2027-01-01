@@ -16,6 +16,8 @@ from test_framework.util import assert_equal
 class CoinStatsIndexTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
+        # The cached chain is written by this version, which a v28.2 node does not read.
+        self.setup_clean_chain = True
         self.extra_args = [["-coinstatsindex"],["-coinstatsindex"]]
 
     def skip_test_if_missing_module(self):
@@ -38,6 +40,7 @@ class CoinStatsIndexTest(BitcoinTestFramework):
     def _test_coin_stats_index_compatibility(self):
         node = self.nodes[0]
         legacy_node = self.nodes[1]
+        self.generate(node, 10)
 
         self.log.info("Test that gettxoutsetinfo() output is consistent between the different index versions")
         res0 = node.gettxoutsetinfo('muhash')

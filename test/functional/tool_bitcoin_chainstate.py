@@ -11,6 +11,7 @@ Test that bitcoin-chainstate can load a datadir initialized with an assumeutxo
 snapshot and extend the snapshot chain with new blocks.
 """
 
+from pathlib import Path
 import subprocess
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -36,6 +37,26 @@ class BitcoinChainstateTest(BitcoinTestFramework):
         including blocks the other hasn't yet seen."""
         self.add_nodes(2)
         self.start_nodes()
+
+    def writer_lock_test(self):
+        def run_chainstate(datadir):
+            return subprocess.run(
+                self.get_binaries().chainstate_argv() + ["-regtest", datadir],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+            )
+
+        self.log.info("Test a kernel process refuses a datadir a running node writes to")
+        assert not self.nodes[0].is_node_stopped()
+        expected_message = "is held by another process"
+        proc = run_chainstate(self.nodes[0].chain_path)
+        assert proc.returncode != 0
+        assert expected_message in proc.stdout + proc.stderr, proc.stdout + proc.stderr
+
+        self.log.info("Test a kernel process on another datadir is not refused")
+        proc = run_chainstate(Path(self.options.tmpdir) / "chainstate_other")
+        assert_equal(proc.returncode, 0)
 
     def generate_snapshot_chain(self):
         self.log.info(f"Generate deterministic chain up to block {SNAPSHOT_BASE_BLOCK_HEIGHT} for node0 while node1 disconnected")
@@ -98,6 +119,7 @@ class BitcoinChainstateTest(BitcoinTestFramework):
         self.add_block(datadir, n0.getblock(new_tip_hash, 0), expected_stdout="Block tip changed")
 
     def run_test(self):
+        self.writer_lock_test()
         dump_output = self.generate_snapshot_chain()
         self.basic_test()
         self.assumeutxo_test(dump_output['path'])

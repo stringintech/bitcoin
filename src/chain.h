@@ -286,17 +286,13 @@ public:
     CBlockIndex() = default;
     ~CBlockIndex() = default;
 
-protected:
-    //! CBlockIndex should not allow public copy construction because equality
+    //! CBlockIndex should not allow copy construction because equality
     //! comparison via pointer is very common throughout the codebase, making
     //! use of copy a footgun. Also, use of copies do not have the benefit
     //! of simplifying lifetime considerations due to attributes like pprev and
     //! pskip, which are at risk of becoming dangling pointers in a copied
     //! instance.
-    //!
-    //! We declare these protected instead of simply deleting them so that
-    //! CDiskBlockIndex can reuse copy construction.
-    CBlockIndex(const CBlockIndex&) = default;
+    CBlockIndex(const CBlockIndex&) = delete;
     CBlockIndex& operator=(const CBlockIndex&) = delete;
     CBlockIndex(CBlockIndex&&) = delete;
     CBlockIndex& operator=(CBlockIndex&&) = delete;
@@ -318,7 +314,7 @@ const CBlockIndex* LastCommonAncestor(const CBlockIndex* pa, const CBlockIndex* 
 
 
 /** Used to marshal pointers into hashes for db storage. */
-class CDiskBlockIndex : public CBlockIndex
+class CDiskBlockIndex
 {
     /** Historically CBlockLocator's version field has been written to disk
      * streams as the client version, but the value has never been used.
@@ -329,21 +325,44 @@ class CDiskBlockIndex : public CBlockIndex
     static constexpr int DUMMY_VERSION = 259900;
 
 public:
-    uint256 hashPrev;
+    int nHeight{0};
+    uint32_t nStatus{0};
+    unsigned int nTx{0};
+    //! Valid and serialized only when the corresponding nStatus bits (BLOCK_HAVE_DATA,
+    //! BLOCK_HAVE_UNDO) are set.
+    int nFile{0};
+    uint64_t nDataPos{0};
+    uint64_t nUndoPos{0};
 
-    CDiskBlockIndex()
-    {
-        hashPrev = uint256();
-    }
+    //! block header
+    int32_t nVersion{0};
+    uint256 hashPrev{};
+    uint256 hashMerkleRoot{};
+    uint32_t nTime{0};
+    uint32_t nBits{0};
+    uint32_t nNonce{0};
 
-    explicit CDiskBlockIndex(const CBlockIndex* pindex) : CBlockIndex(*pindex)
+    CDiskBlockIndex() = default;
+
+    explicit CDiskBlockIndex(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
     {
-        hashPrev = (pprev ? pprev->GetBlockHash() : uint256());
+        AssertLockHeld(::cs_main);
+        nHeight = pindex->nHeight;
+        nStatus = pindex->nStatus;
+        nTx = pindex->nTx;
+        nFile = pindex->nFile;
+        nDataPos = pindex->nDataPos;
+        nUndoPos = pindex->nUndoPos;
+        nVersion = pindex->nVersion;
+        hashPrev = pindex->pprev ? pindex->pprev->GetBlockHash() : uint256();
+        hashMerkleRoot = pindex->hashMerkleRoot;
+        nTime = pindex->nTime;
+        nBits = pindex->nBits;
+        nNonce = pindex->nNonce;
     }
 
     SERIALIZE_METHODS(CDiskBlockIndex, obj)
     {
-        LOCK(::cs_main);
         int _nVersion = DUMMY_VERSION;
         READWRITE(VARINT_MODE(_nVersion, VarIntMode::NONNEGATIVE_SIGNED));
 
@@ -375,8 +394,7 @@ public:
         return block.GetHash();
     }
 
-    uint256 GetBlockHash() = delete;
-    std::string ToString() = delete;
+    friend bool operator==(const CDiskBlockIndex&, const CDiskBlockIndex&) = default;
 };
 
 /** An in-memory indexed chain of blocks. */

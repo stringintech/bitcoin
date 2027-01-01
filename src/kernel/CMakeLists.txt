@@ -10,6 +10,10 @@ include(GNUInstallDirs)
 #       which are absolutely necessary.
 add_library(bitcoinkernel
   bitcoinkernel.cpp
+  blocktreefiles.cpp
+  blocktreeformat.cpp
+  blocktreereader.cpp
+  blocktreestore.cpp
   chain.cpp
   checks.cpp
   chainparams.cpp
